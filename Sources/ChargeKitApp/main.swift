@@ -750,7 +750,7 @@ final class ChargeEngine: ObservableObject {
     private var adapterRestoreAfter: TimeInterval = 0
     private var adapterRestoreInFlight = false
     private var adapterProbeAttempts = 0
-    private var adapterProbeEpoch = 0
+    private var adapterRecoveryEpoch = 0
     private var awaitingAdapterPower = false
     private var adapterProbeRetryAfter: TimeInterval = 0
     private var pendingDischargeCancellation = false
@@ -1722,7 +1722,7 @@ final class ChargeEngine: ObservableObject {
     private func resetAdapterProbe() {
         adapterProbeAttempts = 0
         adapterProbeRetryAfter = 0
-        adapterProbeEpoch += 1
+        adapterRecoveryEpoch += 1
     }
 
     private func refreshDischargeMirror() {
@@ -1767,10 +1767,18 @@ final class ChargeEngine: ObservableObject {
 
     private func recoverAdapterIfNeeded(_ recovery: SessionRules.ChargeControlMode.AdapterRecovery) {
         let maxProbeAttempts = 3
-        if recovery != .probe, adapterProbeAttempts > 0 || adapterProbeRetryAfter > 0 {
+        let errorPrefix = "恢复适配器供电失败 · "
+        if recovery == .none {
+            if awaitingAdapterPower || adapterProbeAttempts > 0 || adapterProbeRetryAfter > 0 {
+                resetAdapterProbe()
+            }
+            awaitingAdapterPower = false
+            if helperError?.hasPrefix(errorPrefix) == true {
+                helperError = nil
+            }
+        } else if recovery != .probe, adapterProbeAttempts > 0 || adapterProbeRetryAfter > 0 {
             resetAdapterProbe()
         }
-        if recovery == .none { awaitingAdapterPower = false }
         guard recovery != .none, !adapterRestoreInFlight else { return }
 
         let uptime = ProcessInfo.processInfo.systemUptime
@@ -1779,7 +1787,7 @@ final class ChargeEngine: ObservableObject {
         adapterRestoreAfter = uptime + 5
         adapterRestoreInFlight = true
         awaitingAdapterPower = true
-        let epoch = adapterProbeEpoch
+        let epoch = adapterRecoveryEpoch
         if recovery == .probe {
             adapterProbeAttempts += 1
             if adapterProbeAttempts >= maxProbeAttempts {
@@ -1790,8 +1798,11 @@ final class ChargeEngine: ObservableObject {
         HelperClient.shared.restoreAdapter { [weak self] error in
             guard let self else { return }
             self.adapterRestoreInFlight = false
-            if recovery == .restore || self.adapterProbeEpoch == epoch {
-                self.helperError = error.map { "恢复适配器供电失败 · \($0.localizedDescription)" }
+            guard self.adapterRecoveryEpoch == epoch else { return }
+            if let error {
+                self.helperError = "\(errorPrefix)\(error.localizedDescription)"
+            } else if self.helperError?.hasPrefix(errorPrefix) == true {
+                self.helperError = nil
             }
         }
     }
