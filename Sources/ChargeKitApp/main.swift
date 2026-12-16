@@ -2677,6 +2677,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installAppMenu()
+ // Track-window close keeps the Dock icon only while a real window is
+ // open; the menu-bar popover alone runs as an accessory app.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(appWindowDidClose(_:)),
+            name: NSWindow.willCloseNotification, object: nil)
  // Install the notification-center delegate early and route engine
  // events to user notifications (gated by the toggle).
         _ = Notifier.shared
@@ -2758,8 +2763,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.autoUpdatePromptChoice(enabled: enabled, remindLater: remindLater)
             })
         window.center()
+        prepareToShowWindow()
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
         autoUpdatePromptWindow = window
     }
 
@@ -2771,6 +2776,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         autoUpdatePromptWindow?.orderOut(nil)
         autoUpdatePromptWindow = nil
         updaterController.startUpdater()
+        refreshActivationPolicy()
+    }
+
+ /// Windows that justify a Dock icon and the app menu. The menu-bar
+ /// popover is excluded: it is transient status-item chrome, not an app
+ /// window.
+    private var dockWindowCandidates: [NSWindow] {
+        [settingsWindowController?.window, aboutWindow, diagnosticsWindow, autoUpdatePromptWindow]
+            .compactMap { $0 }
+    }
+
+ /// Regular app while a window is open (or minimized, so it can be
+ /// restored), accessory when only the menu bar remains.
+    private func refreshActivationPolicy() {
+        let hasOpenWindow = dockWindowCandidates.contains {
+            $0.isVisible || $0.isMiniaturized
+        }
+        let policy: NSApplication.ActivationPolicy = hasOpenWindow ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+
+ /// Switch back to a regular app before presenting a window so it gets
+ /// a Dock icon and the app menu while open.
+    private func prepareToShowWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+ /// NSWindow posts willClose before AppKit finishes closing, so defer
+ /// the policy decision until isVisible has been updated.
+    @objc private func appWindowDidClose(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            self?.refreshActivationPolicy()
+        }
     }
 
     @MainActor
@@ -2783,7 +2826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pane {
             settingsWindowController?.showPane(pane)
         }
-        NSApp.activate(ignoringOtherApps: true)
+        prepareToShowWindow()
  // Reopen on the screen the status item lives on, like system
  // Settings windows that follow the invoking menu bar item.
         let statusScreen = statusItem.button?.window?.screen
@@ -2886,7 +2929,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc @MainActor
     private func showAbout() {
         popover.performClose(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        prepareToShowWindow()
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         if aboutWindow == nil {
@@ -2911,6 +2954,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor
     private func showDiagnosticsWindow() {
+        prepareToShowWindow()
         let view = DiagnosticsView(makeReport: { [engine] in Self.makeDiagnosticsReport(engine: engine) }) { [weak self] in
             self?.diagnosticsWindow?.performClose(nil)
         }
@@ -3193,5 +3237,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+app.setActivationPolicy(.accessory)
 app.run()
